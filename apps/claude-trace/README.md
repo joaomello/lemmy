@@ -4,8 +4,19 @@ Record all your interactions with Claude Code as you develop your projects. See 
 
 ## Install
 
+### From npm
+
 ```bash
 npm install -g @mariozechner/claude-trace
+```
+
+### From source (local development)
+
+```bash
+cd apps/claude-trace
+npm install
+npm run build
+npm install -g .
 ```
 
 ## Usage
@@ -34,6 +45,9 @@ claude-trace --generate-html logs.jsonl --include-all-requests
 
 # Generate conversation summaries and searchable index
 claude-trace --index
+
+# Force proxy mode (useful as fallback or for native Claude binaries)
+claude-trace --proxy
 ```
 
 Logs are saved to `.claude-trace/log-YYYY-MM-DD-HH-MM-SS.{jsonl,html}` in your current directory. The HTML file is self-contained and opens in any browser without needing a server.
@@ -78,10 +92,23 @@ This feature:
 - **Debug views** - Raw calls shows all HTTP requests without filtering; JSON debug shows processed API data
 - **Conversation indexing** - AI-generated summaries and searchable index of all sessions
 
+## Native Claude Binary Support
+
+claude-trace supports both Node.js-based and native (compiled binary) Claude Code installations:
+
+- **Node.js Claude** (default): Uses `node --require` injection to intercept `fetch()` and `http` calls directly in-process. This is the fastest and most reliable approach.
+- **Native Claude binary**: Automatically detected via Mach-O/ELF magic bytes. Uses a local HTTP proxy that rewrites `ANTHROPIC_BASE_URL` to route traffic through `127.0.0.1`, forwarding requests to the real Anthropic API while logging them.
+
+Detection is automatic -- you don't need to do anything special. If you want to force proxy mode even for a Node.js Claude installation (e.g. for debugging), use the `--proxy` flag:
+
+```bash
+claude-trace --proxy
+```
+
 ## Requirements
 
 - Node.js 16+
-- Claude Code CLI installed
+- Claude Code CLI installed (Node.js or native binary)
 
 ## Development
 

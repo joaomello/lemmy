@@ -4,6 +4,7 @@ import { spawn, ChildProcess } from "child_process";
 import * as path from "path";
 import * as fs from "fs";
 import { HTMLGenerator } from "./html-generator";
+import { ProxyServer } from "./proxy-server";
 
 // Colors for output
 export const colors = {
@@ -34,6 +35,7 @@ ${colors.yellow}OPTIONS:${colors.reset}
   --index           Generate conversation summaries and index for .claude-trace/ directory
   --run-with         Pass all following arguments to Claude process
   --include-all-requests Include all requests made through fetch, otherwise only requests to v1/messages with more than 2 messages in the context
+  --proxy            Force proxy mode (auto-detected for native Claude binaries)
   --no-open          Don't open generated HTML file in browser
   --log              Specify custom log file base name (without extension)
   --claude-path      Specify custom path to Claude binary
@@ -150,6 +152,63 @@ function resolveToJsFile(filePath: string): string {
 	}
 }
 
+/** Mach-O magic bytes (native macOS binary) */
+const MACHO_MAGICS = [
+	Buffer.from([0xfe, 0xed, 0xfa, 0xce]), // 32-bit
+	Buffer.from([0xfe, 0xed, 0xfa, 0xcf]), // 64-bit
+	Buffer.from([0xce, 0xfa, 0xed, 0xfe]), // 32-bit reversed
+	Buffer.from([0xcf, 0xfa, 0xed, 0xfe]), // 64-bit reversed
+	Buffer.from([0xca, 0xfe, 0xba, 0xbe]), // Universal binary
+];
+
+/** ELF magic bytes (native Linux binary) */
+const ELF_MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]); // \x7fELF
+
+function isNodeJsScript(filePath: string): boolean {
+	// Check file extension first
+	const ext = path.extname(filePath).toLowerCase();
+	if ([".js", ".mjs", ".cjs"].includes(ext)) {
+		return true;
+	}
+
+	try {
+		// Read first 4 bytes to check for native binary magic bytes
+		const fd = fs.openSync(filePath, "r");
+		const header = Buffer.alloc(4);
+		fs.readSync(fd, header, 0, 4, 0);
+		fs.closeSync(fd);
+
+		// Check Mach-O
+		for (const magic of MACHO_MAGICS) {
+			if (header.compare(magic, 0, 4, 0, 4) === 0) {
+				return false; // Native binary
+			}
+		}
+
+		// Check ELF
+		if (header.compare(ELF_MAGIC, 0, 4, 0, 4) === 0) {
+			return false; // Native binary
+		}
+
+		// Read as text and check for shebang / JS content
+		const content = fs.readFileSync(filePath, "utf-8").slice(0, 1024);
+		if (
+			content.startsWith("#!/usr/bin/env node") ||
+			content.match(/^#!.*\/node$/m) ||
+			content.includes("require(") ||
+			content.includes("import ")
+		) {
+			return true;
+		}
+
+		// If not a recognizable binary and no JS markers, assume it could be a script
+		// but err on the side of proxy mode for safety
+		return false;
+	} catch {
+		return false;
+	}
+}
+
 function getClaudeAbsolutePath(customPath?: string): string {
 	// If custom path is provided, use it directly
 	if (customPath) {
@@ -227,6 +286,82 @@ function getLoaderPath(): string {
 	return loaderPath;
 }
 
+// Proxy mode: launch Claude binary directly with ANTHROPIC_BASE_URL pointing to local proxy
+async function runClaudeWithProxy(
+	claudePath: string,
+	claudeArgs: string[] = [],
+	includeAllRequests: boolean = false,
+	openInBrowser: boolean = false,
+	logBaseName?: string,
+): Promise<void> {
+	// Capture the original base URL before we override it
+	const originalBaseUrl = process.env.ANTHROPIC_BASE_URL || "https://api.anthropic.com";
+
+	const proxy = new ProxyServer({
+		targetBaseUrl: originalBaseUrl,
+		enableRealTimeHTML: true,
+		...(logBaseName ? { logBaseName } : {}),
+	});
+
+	const port = await proxy.start();
+	const proxyUrl = `http://127.0.0.1:${port}`;
+
+	log(`Proxy server listening on ${proxyUrl}`, "green");
+	log(`Forwarding to ${originalBaseUrl}`, "blue");
+	console.log("");
+
+	const child: ChildProcess = spawn(claudePath, claudeArgs, {
+		env: {
+			...process.env,
+			ANTHROPIC_BASE_URL: proxyUrl,
+			CLAUDE_TRACE_INCLUDE_ALL_REQUESTS: includeAllRequests ? "true" : "false",
+			CLAUDE_TRACE_OPEN_BROWSER: openInBrowser ? "true" : "false",
+			...(logBaseName ? { CLAUDE_TRACE_LOG_NAME: logBaseName } : {}),
+		},
+		stdio: "inherit",
+		cwd: process.cwd(),
+	});
+
+	child.on("error", (error: Error) => {
+		log(`Error starting Claude: ${error.message}`, "red");
+		proxy.stop().then(() => process.exit(1));
+	});
+
+	child.on("exit", (code: number | null, signal: string | null) => {
+		if (signal) {
+			log(`\nClaude terminated by signal: ${signal}`, "yellow");
+		} else if (code !== 0 && code !== null) {
+			log(`\nClaude exited with code: ${code}`, "yellow");
+		} else {
+			log("\nClaude session completed", "green");
+		}
+		proxy.stop();
+	});
+
+	const handleSignal = (signal: string) => {
+		log(`\nReceived ${signal}, shutting down...`, "yellow");
+		if (child.pid) {
+			child.kill(signal as NodeJS.Signals);
+		}
+		// Proxy cleanup happens in the child 'exit' handler
+	};
+
+	process.on("SIGINT", () => handleSignal("SIGINT"));
+	process.on("SIGTERM", () => handleSignal("SIGTERM"));
+
+	try {
+		await new Promise<void>((resolve, reject) => {
+			child.on("exit", () => resolve());
+			child.on("error", reject);
+		});
+	} catch (error) {
+		const err = error as Error;
+		log(`Unexpected error: ${err.message}`, "red");
+		await proxy.stop();
+		process.exit(1);
+	}
+}
+
 // Scenario 1: No args -> launch node with interceptor and absolute path to claude
 async function runClaudeWithInterception(
 	claudeArgs: string[] = [],
@@ -234,6 +369,7 @@ async function runClaudeWithInterception(
 	openInBrowser: boolean = false,
 	customClaudePath?: string,
 	logBaseName?: string,
+	forceProxy: boolean = false,
 ): Promise<void> {
 	log("Claude Trace", "blue");
 	log("Starting Claude with traffic logging", "yellow");
@@ -243,10 +379,25 @@ async function runClaudeWithInterception(
 	console.log("");
 
 	const claudePath = getClaudeAbsolutePath(customClaudePath);
+
+	// Detect native binary or honor --proxy flag
+	const useProxy = forceProxy || !isNodeJsScript(claudePath);
+	if (useProxy) {
+		if (forceProxy) {
+			log(`Using proxy mode (forced via --proxy)`, "yellow");
+		} else {
+			log(`Native Claude binary detected, using proxy mode`, "yellow");
+		}
+		log(`Using Claude binary: ${claudePath}`, "blue");
+		console.log("");
+		await runClaudeWithProxy(claudePath, claudeArgs, includeAllRequests, openInBrowser, logBaseName);
+		return;
+	}
+
 	const loaderPath = getLoaderPath();
 
 	log(`Using Claude binary: ${claudePath}`, "blue");
-	log("Starting traffic logger...", "green");
+	log("Starting traffic logger (Node.js interception mode)...", "green");
 	console.log("");
 
 	// Launch node with interceptor and absolute path to claude, plus any additional arguments
@@ -487,6 +638,9 @@ async function main(): Promise<void> {
 		logBaseName = claudeTraceArgs[logIndex + 1];
 	}
 
+	// Check for proxy flag
+	const forceProxy = claudeTraceArgs.includes("--proxy");
+
 	// Scenario 2: --extract-token
 	if (claudeTraceArgs.includes("--extract-token")) {
 		await extractToken(customClaudePath);
@@ -525,7 +679,14 @@ async function main(): Promise<void> {
 	}
 
 	// Scenario 1: No args (or claude with args) -> launch claude with interception
-	await runClaudeWithInterception(claudeArgs, includeAllRequests, openInBrowser, customClaudePath, logBaseName);
+	await runClaudeWithInterception(
+		claudeArgs,
+		includeAllRequests,
+		openInBrowser,
+		customClaudePath,
+		logBaseName,
+		forceProxy,
+	);
 }
 
 main().catch((error) => {

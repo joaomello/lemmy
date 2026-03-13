@@ -54,12 +54,13 @@ export class ClaudeTrafficLogger {
 		console.log(`  HTML:  ${path.resolve(this.htmlFile)}`);
 	}
 
-	private isClaudeAPI(url: string | URL): boolean {
+	public static isClaudeAPI(url: string | URL, options?: { includeAllRequests?: boolean; baseUrl?: string }): boolean {
 		const urlString = typeof url === "string" ? url : url.toString();
-		const includeAllRequests = process.env.CLAUDE_TRACE_INCLUDE_ALL_REQUESTS === "true";
+		const includeAllRequests =
+			options?.includeAllRequests ?? process.env.CLAUDE_TRACE_INCLUDE_ALL_REQUESTS === "true";
 
 		// Support custom ANTHROPIC_BASE_URL
-		const baseUrl = process.env.ANTHROPIC_BASE_URL || "https://api.anthropic.com";
+		const baseUrl = options?.baseUrl ?? process.env.ANTHROPIC_BASE_URL ?? "https://api.anthropic.com";
 		const apiHost = new URL(baseUrl).hostname;
 
 		// Check for direct Anthropic API calls
@@ -73,6 +74,10 @@ export class ClaudeTrafficLogger {
 		}
 
 		return (isAnthropicAPI && urlString.includes("/v1/messages")) || isBedrockAPI;
+	}
+
+	private isClaudeAPI(url: string | URL): boolean {
+		return ClaudeTrafficLogger.isClaudeAPI(url);
 	}
 
 	private generateRequestId(): string {
@@ -404,7 +409,7 @@ export class ClaudeTrafficLogger {
 		}
 	}
 
-	private async writePairToLog(pair: RawPair): Promise<void> {
+	public async writePairToLog(pair: RawPair): Promise<void> {
 		try {
 			const jsonLine = JSON.stringify(pair) + "\n";
 			fs.appendFileSync(this.logFile, jsonLine);
@@ -413,7 +418,7 @@ export class ClaudeTrafficLogger {
 		}
 	}
 
-	private async generateHTML(): Promise<void> {
+	public async generateHTML(): Promise<void> {
 		try {
 			const includeAllRequests = process.env.CLAUDE_TRACE_INCLUDE_ALL_REQUESTS === "true";
 			await this.htmlGenerator.generateHTML(this.pairs, this.htmlFile, {
