@@ -236,11 +236,8 @@ export class ClaudeTrafficLogger {
 					logged_at: new Date().toISOString(),
 				};
 
-				// Remove from pending and add to pairs
+				// Remove from pending and write to log
 				logger.pendingRequests.delete(requestId);
-				logger.pairs.push(pair);
-
-				// Write to log file
 				await logger.writePairToLog(pair);
 
 				// Generate HTML if enabled
@@ -353,7 +350,6 @@ export class ClaudeTrafficLogger {
 					logged_at: new Date().toISOString(),
 				};
 
-				this.pairs.push(pair);
 				await this.writePairToLog(pair);
 
 				if (this.config.enableRealTimeHTML) {
@@ -411,6 +407,7 @@ export class ClaudeTrafficLogger {
 
 	public async writePairToLog(pair: RawPair): Promise<void> {
 		try {
+			this.pairs.push(pair);
 			const jsonLine = JSON.stringify(pair) + "\n";
 			fs.appendFileSync(this.logFile, jsonLine);
 		} catch (error) {

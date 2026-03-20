@@ -7,7 +7,7 @@ marked.setOptions({
 });
 
 /**
- * Escape HTML entities to prevent XSS
+ * Escape HTML entities for fallback plain text rendering
  */
 function escapeHtml(text: string): string {
 	return text
@@ -19,7 +19,7 @@ function escapeHtml(text: string): string {
 }
 
 /**
- * Convert markdown text to HTML string with proper escaping
+ * Convert markdown text to HTML string
  * @param markdown - The markdown text to convert
  * @returns HTML string
  */
@@ -27,9 +27,7 @@ export function markdownToHtml(markdown: string): string {
 	if (!markdown) return "";
 
 	try {
-		// First escape any existing HTML entities to prevent XSS
-		const escapedMarkdown = escapeHtml(markdown);
-		return marked(escapedMarkdown) as string;
+		return marked.parse(markdown, { async: false });
 	} catch (error) {
 		console.warn("Failed to parse markdown:", error);
 		// Fallback to plain text with basic line break handling and HTML escaping
